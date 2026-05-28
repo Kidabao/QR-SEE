@@ -1,0 +1,625 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <title>QR & SEE</title>
+  <link rel="manifest" href="manifest.json">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="theme-color" content="#0f172a">
+  <style>
+    *, *::before, *::after {
+      margin: 0; padding: 0; box-sizing: border-box;
+    }
+
+    :root {
+      --accent: #6366f1;
+      --accent-dark: #4f46e5;
+      --surface: #1e293b;
+      --border: rgba(255,255,255,0.08);
+      --text: #f1f5f9;
+      --muted: #64748b;
+    }
+
+    body {
+      background: #0f172a;
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      height: 100dvh;
+      overflow: hidden;
+    }
+
+    /* ── Camera (always running in background) ── */
+    #camera-bg {
+      position: fixed;
+      inset: 0;
+      z-index: 0;
+    }
+
+    #video {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+
+    #canvas { display: none; }
+
+    /* ── Scanner overlay ── */
+    #scanner-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 10;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      background: rgba(0,0,0,0.35);
+      transition: opacity 0.3s;
+    }
+
+    #scanner-overlay.hidden {
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .app-logo {
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      padding: 16px 20px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      background: linear-gradient(to bottom, rgba(0,0,0,0.6), transparent);
+    }
+
+    .logo-text {
+      font-size: 22px;
+      font-weight: 800;
+      letter-spacing: 0.08em;
+    }
+
+    .logo-qr { color: var(--accent); }
+    .logo-amp { color: rgba(255,255,255,0.3); font-weight: 300; margin: 0 2px; }
+    .logo-see { color: white; }
+
+    .scan-box {
+      width: min(65vw, 240px);
+      aspect-ratio: 1;
+      position: relative;
+    }
+
+    .corner {
+      position: absolute;
+      width: 22px;
+      height: 22px;
+      border-color: var(--accent);
+      border-style: solid;
+    }
+
+    .corner.tl { top: 0; left: 0; border-width: 3px 0 0 3px; border-radius: 4px 0 0 0; }
+    .corner.tr { top: 0; right: 0; border-width: 3px 3px 0 0; border-radius: 0 4px 0 0; }
+    .corner.bl { bottom: 0; left: 0; border-width: 0 0 3px 3px; border-radius: 0 0 0 4px; }
+    .corner.br { bottom: 0; right: 0; border-width: 0 3px 3px 0; border-radius: 0 0 4px 0; }
+
+    .scan-line {
+      position: absolute;
+      left: 8%; right: 8%;
+      height: 2px;
+      background: linear-gradient(90deg, transparent, var(--accent), transparent);
+      border-radius: 1px;
+      animation: sweep 2.4s ease-in-out infinite;
+    }
+
+    @keyframes sweep {
+      0%   { top: 6%; opacity: 0; }
+      10%  { opacity: 1; }
+      90%  { opacity: 1; }
+      100% { top: 90%; opacity: 0; }
+    }
+
+    .scan-hint {
+      margin-top: 24px;
+      font-size: 13px;
+      color: rgba(255,255,255,0.55);
+      letter-spacing: 0.04em;
+    }
+
+    /* ── Viewer panel ── */
+    #viewer-panel {
+      position: fixed;
+      inset: 0;
+      z-index: 20;
+      display: flex;
+      flex-direction: column;
+      transform: translateY(100%);
+      transition: transform 0.4s cubic-bezier(0.32, 0.72, 0, 1);
+      background: white;
+    }
+
+    #viewer-panel.open {
+      transform: translateY(0);
+    }
+
+    /* URL bar */
+    .url-bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 12px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+
+    .url-pill {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      background: rgba(255,255,255,0.06);
+      border-radius: 8px;
+      padding: 6px 10px;
+      min-width: 0;
+    }
+
+    .url-lock { font-size: 12px; color: #22c55e; flex-shrink: 0; }
+    .url-lock.insecure { color: var(--muted); }
+
+    .url-text {
+      font-size: 12px;
+      color: #cbd5e1;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .url-host { color: var(--text); font-weight: 500; }
+
+    .bar-btn {
+      width: 34px; height: 34px;
+      border-radius: 8px;
+      border: none;
+      cursor: pointer;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 15px;
+      flex-shrink: 0;
+      transition: background 0.15s, transform 0.1s;
+    }
+
+    .bar-btn:active { transform: scale(0.92); }
+
+    .btn-open-ext { background: var(--accent); color: white; }
+    .btn-open-ext:hover { background: var(--accent-dark); }
+
+    .btn-back { background: rgba(255,255,255,0.08); color: #94a3b8; }
+    .btn-back:hover { background: rgba(255,255,255,0.14); }
+
+    /* iframe */
+    #webpage-frame {
+      flex: 1;
+      border: none;
+      background: white;
+      display: block;
+    }
+
+    /* Blocked state */
+    #blocked-view {
+      flex: 1;
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      padding: 32px 24px;
+      text-align: center;
+      background: var(--surface);
+    }
+
+    .blocked-icon { font-size: 44px; }
+
+    .blocked-title {
+      font-size: 17px;
+      font-weight: 600;
+    }
+
+    .blocked-body {
+      font-size: 13px;
+      color: var(--muted);
+      line-height: 1.6;
+      max-width: 280px;
+    }
+
+    .blocked-url-chip {
+      font-size: 12px;
+      color: var(--accent);
+      background: rgba(99,102,241,0.12);
+      border: 1px solid rgba(99,102,241,0.25);
+      padding: 8px 14px;
+      border-radius: 8px;
+      word-break: break-all;
+      max-width: 320px;
+    }
+
+    .btn-primary {
+      background: var(--accent);
+      color: white;
+      border: none;
+      padding: 12px 26px;
+      border-radius: 10px;
+      font-size: 15px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background 0.15s, transform 0.1s;
+    }
+
+    .btn-primary:hover { background: var(--accent-dark); }
+    .btn-primary:active { transform: scale(0.96); }
+
+    /* PiP camera */
+    #pip {
+      position: fixed;
+      bottom: 20px;
+      right: 16px;
+      z-index: 30;
+      width: 80px;
+      height: 106px;
+      border-radius: 12px;
+      overflow: hidden;
+      border: 2px solid var(--accent);
+      box-shadow: 0 6px 24px rgba(0,0,0,0.5);
+      cursor: pointer;
+      transition: transform 0.15s, opacity 0.3s;
+      opacity: 0;
+      pointer-events: none;
+      transform: scale(0.85);
+    }
+
+    #pip.visible {
+      opacity: 1;
+      pointer-events: auto;
+      transform: scale(1);
+    }
+
+    #pip:active { transform: scale(0.93); }
+
+    #pip-label {
+      position: absolute;
+      bottom: 0; left: 0; right: 0;
+      padding: 4px 0;
+      background: rgba(99,102,241,0.8);
+      font-size: 9px;
+      text-align: center;
+      letter-spacing: 0.04em;
+      color: white;
+      font-weight: 600;
+    }
+
+    /* Scan success flash */
+    @keyframes flash {
+      0% { opacity: 0; }
+      30% { opacity: 0.4; }
+      100% { opacity: 0; }
+    }
+
+    .scan-flash {
+      position: fixed;
+      inset: 0;
+      background: white;
+      z-index: 50;
+      pointer-events: none;
+      animation: flash 0.35s ease-out forwards;
+    }
+
+    /* Toast */
+    #toast {
+      position: fixed;
+      bottom: 28px;
+      left: 50%;
+      transform: translateX(-50%) translateY(60px);
+      background: rgba(30,41,59,0.95);
+      backdrop-filter: blur(8px);
+      color: var(--text);
+      padding: 9px 18px;
+      border-radius: 20px;
+      font-size: 13px;
+      border: 1px solid var(--border);
+      box-shadow: 0 4px 16px rgba(0,0,0,0.4);
+      transition: transform 0.3s, opacity 0.3s;
+      z-index: 100;
+      white-space: nowrap;
+      opacity: 0;
+    }
+
+    #toast.show {
+      transform: translateX(-50%) translateY(0);
+      opacity: 1;
+    }
+
+    /* Permission screen */
+    #permission-screen {
+      position: fixed;
+      inset: 0;
+      z-index: 200;
+      background: #0f172a;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 20px;
+      padding: 32px;
+      text-align: center;
+    }
+
+    #permission-screen.hidden { display: none; }
+
+    .perm-icon { font-size: 56px; }
+    .perm-title { font-size: 20px; font-weight: 700; }
+    .perm-body { font-size: 14px; color: var(--muted); line-height: 1.7; max-width: 280px; }
+  </style>
+</head>
+<body>
+
+  <!-- Permission screen -->
+  <div id="permission-screen">
+    <div class="perm-icon">📷</div>
+    <div class="logo-text" style="font-size:26px">
+      <span class="logo-qr">QR</span>
+      <span class="logo-amp">&</span>
+      <span class="logo-see">SEE</span>
+    </div>
+    <div class="perm-title">需要相機權限</div>
+    <div class="perm-body">請允許使用相機以掃描 QR Code，掃描後網頁將直接在 App 內顯示。</div>
+    <button class="btn-primary" id="btn-grant">允許使用相機</button>
+  </div>
+
+  <!-- Camera background (always on) -->
+  <div id="camera-bg">
+    <video id="video" autoplay playsinline muted></video>
+  </div>
+  <canvas id="canvas"></canvas>
+
+  <!-- Scanner overlay -->
+  <div id="scanner-overlay">
+    <div class="app-logo">
+      <div class="logo-text">
+        <span class="logo-qr">QR</span>
+        <span class="logo-amp">&</span>
+        <span class="logo-see">SEE</span>
+      </div>
+    </div>
+
+    <div class="scan-box">
+      <div class="corner tl"></div>
+      <div class="corner tr"></div>
+      <div class="corner bl"></div>
+      <div class="corner br"></div>
+      <div class="scan-line"></div>
+    </div>
+    <div class="scan-hint">對準 QR Code 即可自動掃描</div>
+  </div>
+
+  <!-- Viewer panel (slides up) -->
+  <div id="viewer-panel">
+    <div class="url-bar">
+      <div class="url-pill">
+        <span class="url-lock" id="url-lock">🔒</span>
+        <span class="url-text" id="url-text">—</span>
+      </div>
+      <button class="bar-btn btn-open-ext" id="btn-open-ext" title="在瀏覽器開啟">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M18 13v6a2 2 0 01-2 2H5a2 2 0 01-2-2V8a2 2 0 012-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/>
+        </svg>
+      </button>
+      <button class="bar-btn btn-back" id="btn-back" title="返回掃描">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+        </svg>
+      </button>
+    </div>
+
+    <iframe id="webpage-frame"
+      sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox">
+    </iframe>
+
+    <div id="blocked-view">
+      <div class="blocked-icon">🔗</div>
+      <div class="blocked-title">無法在此顯示網頁</div>
+      <div class="blocked-body">此網站設定了安全限制，不允許被嵌入顯示。請點下方按鈕在瀏覽器中開啟。</div>
+      <div class="blocked-url-chip" id="blocked-url-chip"></div>
+      <button class="btn-primary" id="btn-open-blocked">在瀏覽器中開啟</button>
+    </div>
+  </div>
+
+  <!-- PiP camera (shown in viewer mode) -->
+  <div id="pip" title="點擊返回掃描">
+    <video id="pip-video" autoplay playsinline muted style="width:100%;height:100%;object-fit:cover;"></video>
+    <div id="pip-label">繼續掃描</div>
+  </div>
+
+  <div id="toast"></div>
+
+  <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
+  <script>
+    const $ = id => document.getElementById(id);
+    const video       = $('video');
+    const canvas      = $('canvas');
+    const ctx         = canvas.getContext('2d');
+    const permScreen  = $('permission-screen');
+    const scanOverlay = $('scanner-overlay');
+    const viewerPanel = $('viewer-panel');
+    const frame       = $('webpage-frame');
+    const blockedView = $('blocked-view');
+    const pip         = $('pip');
+    const pipVideo    = $('pip-video');
+    const toast       = $('toast');
+
+    let stream = null;
+    let scanCooldown = false;
+    let currentUrl = '';
+    let rafId = null;
+
+    // ── Camera init ──────────────────────────────────────────────────────
+
+    async function startCamera() {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 960 } },
+          audio: false
+        });
+        video.srcObject = stream;
+        pipVideo.srcObject = stream;
+        await video.play();
+        permScreen.classList.add('hidden');
+        rafId = requestAnimationFrame(scanLoop);
+      } catch (err) {
+        $('perm-body') && ($('perm-body').textContent = '無法存取相機：' + err.message);
+      }
+    }
+
+    $('btn-grant').onclick = startCamera;
+
+    // Auto-request on load
+    navigator.mediaDevices?.getUserMedia({ video: true, audio: false })
+      .then(() => startCamera())
+      .catch(() => { /* show permission screen */ });
+
+    // ── QR Scan loop ─────────────────────────────────────────────────────
+
+    function scanLoop() {
+      if (video.readyState === video.HAVE_ENOUGH_DATA && !scanCooldown) {
+        canvas.width  = video.videoWidth;
+        canvas.height = video.videoHeight;
+        ctx.drawImage(video, 0, 0);
+
+        const img  = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const code = jsQR(img.data, img.width, img.height, { inversionAttempts: 'dontInvert' });
+
+        if (code?.data) handleCode(code.data);
+      }
+      rafId = requestAnimationFrame(scanLoop);
+    }
+
+    function handleCode(data) {
+      scanCooldown = true;
+      setTimeout(() => { scanCooldown = false; }, 3000);
+
+      if (navigator.vibrate) navigator.vibrate(60);
+
+      let url = data.trim();
+
+      // If it's not a URL, show as toast
+      if (!/^https?:\/\//i.test(url)) {
+        if (/^www\./i.test(url)) {
+          url = 'https://' + url;
+        } else {
+          showToast('掃描內容：' + url.slice(0, 60));
+          scanCooldown = false;
+          return;
+        }
+      }
+
+      openViewer(url);
+    }
+
+    // ── Viewer ───────────────────────────────────────────────────────────
+
+    function openViewer(url) {
+      currentUrl = url;
+
+      // Update URL bar
+      try {
+        const u = new URL(url);
+        const isSecure = u.protocol === 'https:';
+        $('url-lock').textContent  = isSecure ? '🔒' : '⚠️';
+        $('url-lock').className    = 'url-lock' + (isSecure ? '' : ' insecure');
+        $('url-text').innerHTML    = `<span class="url-host">${u.hostname}</span>${u.pathname !== '/' ? u.pathname : ''}`;
+      } catch {
+        $('url-text').textContent = url;
+      }
+
+      $('blocked-url-chip').textContent = url;
+
+      // Reset to iframe view
+      blockedView.style.display = 'none';
+      frame.style.display = 'block';
+      frame.src = 'about:blank';
+
+      // Show viewer
+      viewerPanel.classList.add('open');
+      scanOverlay.classList.add('hidden');
+      pip.classList.add('visible');
+      pipVideo.play();
+
+      // Flash effect
+      const flashEl = document.createElement('div');
+      flashEl.className = 'scan-flash';
+      document.body.appendChild(flashEl);
+      flashEl.addEventListener('animationend', () => flashEl.remove());
+
+      // Load URL in iframe
+      // Use a short delay so the panel animation completes first
+      setTimeout(() => {
+        frame.src = url;
+      }, 80);
+
+      // Blocked detection: try to read contentDocument after a delay
+      // (If same-origin: accessible. If cross-origin but loaded: throws. If blocked: blank.)
+      setTimeout(() => {
+        try {
+          const doc = frame.contentDocument;
+          if (doc && doc.body && doc.body.innerHTML.trim() === '') {
+            showBlockedView();
+          }
+        } catch {
+          // Cross-origin = iframe loaded fine (security error = content exists)
+        }
+      }, 4000);
+    }
+
+    frame.addEventListener('error', () => showBlockedView());
+
+    function showBlockedView() {
+      frame.style.display = 'none';
+      blockedView.style.display = 'flex';
+    }
+
+    function closeViewer() {
+      viewerPanel.classList.remove('open');
+      scanOverlay.classList.remove('hidden');
+      pip.classList.remove('visible');
+      scanCooldown = false;
+      // Reset iframe after animation
+      setTimeout(() => {
+        frame.src = 'about:blank';
+        blockedView.style.display = 'none';
+        frame.style.display = 'block';
+      }, 420);
+    }
+
+    $('btn-back').onclick    = closeViewer;
+    pip.onclick              = closeViewer;
+    $('btn-open-ext').onclick    = () => window.open(currentUrl, '_blank');
+    $('btn-open-blocked').onclick = () => window.open(currentUrl, '_blank');
+
+    // ── Toast ────────────────────────────────────────────────────────────
+
+    let toastTimer = null;
+    function showToast(msg) {
+      toast.textContent = msg;
+      toast.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => toast.classList.remove('show'), 3000);
+    }
+
+    // ── PWA ──────────────────────────────────────────────────────────────
+
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('sw.js').catch(() => {});
+    }
+  </script>
+</body>
+</html>
